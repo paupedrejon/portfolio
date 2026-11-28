@@ -80,7 +80,7 @@ export default function GuidePreview({
             srcDoc={html}
             allow="autoplay *; encrypted-media *; picture-in-picture *; fullscreen *"
             referrerPolicy="origin-when-cross-origin"
-            sandbox="allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals allow-presentation"
+            sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals allow-presentation"
           />
         </div>
       )}
