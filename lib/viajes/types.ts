@@ -33,6 +33,12 @@ export type GuideImage = {
   title: string;
   attribution: string;
   query: string;
+  /** Stable Commons/Wikipedia file key, e.g. File:Foo.jpg — uniqueness key */
+  fileKey?: string;
+  width?: number;
+  height?: number;
+  /** place | area | illustrative */
+  label?: "place" | "area" | "illustrative";
 };
 
 export type { GuideVideo } from "./youtube";

@@ -23,13 +23,23 @@ import {
   stayPlatformForLuxury,
 } from "./money";
 import { videoMatchesPlace } from "./youtube";
+import {
+  escapeAttr,
+  escapeHtml,
+  GUIDE_CSP,
+  safeHttpsUrl,
+} from "./safe-html";
 
 function esc(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+  return escapeHtml(s);
+}
+
+function safeHref(s: string): string {
+  return escapeAttr(safeHttpsUrl(s, "link"));
+}
+
+function safeImg(s: string): string {
+  return escapeAttr(safeHttpsUrl(s, "image"));
 }
 
 /**
@@ -275,7 +285,7 @@ function renderTicket(
     </div>
     <div class="tk-foot">
       <div class="btns">
-        <a class="btn solid" href="${esc(ctaHref)}" target="_blank" rel="noopener">${esc(ctaLabel)}</a>
+        <a class="btn solid" href="${safeHref(ctaHref)}" target="_blank" rel="noopener">${esc(ctaLabel)}</a>
       </div>
     </div>
   </article>`;
@@ -321,6 +331,8 @@ export function renderGuideHtml(params: {
   videos?: GuideVideo[];
   /** Per-activity photos resolved via Wikipedia/Commons */
   activityImages?: Map<ActivityImageKey, GuideImage>;
+  heroCityImage?: GuideImage | null;
+  heroPosterUrl?: string | null;
   consultedAt: string;
   destination: string;
   origin: string;
@@ -341,6 +353,8 @@ export function renderGuideHtml(params: {
   const videos = (params.videos || []).slice(0, 5);
   const activityImages = params.activityImages || new Map();
   const luxury = params.luxury ?? 3;
+  const heroPosterUrl = params.heroPosterUrl || null;
+  const heroCityImage = params.heroCityImage || null;
   const images = filterGuideImages(params.images).filter(
     (img) =>
       !/black.?and.?white|blanco.?y.?negro|soldiers?|military|parade|conquista|engraving|banner|siglo|19th|18th/i.test(
@@ -391,10 +405,17 @@ export function renderGuideHtml(params: {
           accent: plan.palette?.accent || theme.accent,
           paper: plan.palette?.paper || theme.paper,
         };
-  // Prefer Wikipedia city summary (::hero) over random Commons historical shots
+  // Prefer validated city hero (≥1280); never tiny thumbs
   const hero =
-    images.find((img) => /::hero$/i.test(img.query || "")) ||
-    pickHeroImage(images);
+    (heroCityImage?.width && heroCityImage.width >= 1280
+      ? heroCityImage
+      : null) ||
+    images.find(
+      (img) =>
+        /::hero$/i.test(img.query || "") &&
+        (!img.width || img.width >= 1280),
+    ) ||
+    pickHeroImage(images.filter((img) => !img.width || img.width >= 1280));
   const pool = images.filter(
     (img) => img.url !== hero?.url && !/::hero$/i.test(img.query || ""),
   );
@@ -445,41 +466,67 @@ export function renderGuideHtml(params: {
     return pick;
   };
 
-  /** Soft reuse ONLY same-city images — never stamp a random foreign frame. */
-  let reuseCursor = 0;
-  const softReusePhoto = (city: string): GuideImage | null => {
-    const cityN = normCity(city);
-    if (!cityN) return null;
-    const cityHits = [...pool, ...images].filter(
-      (img) =>
-        img?.url &&
-        (normCity(img.query).includes(cityN) ||
-          normCity(img.title).includes(cityN)),
-    );
-    if (!cityHits.length) return null;
-    const pick = cityHits[reuseCursor % cityHits.length];
-    reuseCursor += 1;
-    return pick || null;
-  };
-
-  /**
-   * Prefer per-activity Wikipedia hit → unique city photo → same-city soft reuse.
-   * Never use YouTube thumbs here (wrong countries showed up as "activity photos").
-   */
+  /** Phase 1: verified activity hit only — never soft-reuse or YouTube thumbs. */
+  const normalizeFileKey = (raw: string) =>
+    raw
+      .replace(/^File:/i, "")
+      .replace(/^\d+px-/i, "")
+      .trim();
+  const usedFileKeys = new Set<string>();
+  if (hero?.fileKey) usedFileKeys.add(`File:${normalizeFileKey(hero.fileKey)}`);
+  else if (hero?.url) {
+    try {
+      const base = decodeURIComponent(
+        new URL(hero.url).pathname.split("/").pop() || "",
+      );
+      if (base) usedFileKeys.add(`File:${normalizeFileKey(base)}`);
+    } catch {
+      /* ignore */
+    }
+  }
   const photoForActivity = (
     city: string,
     activity: string,
   ): GuideImage | null => {
     const direct = lookupActivityImage(activityImages, city, activity);
-    if (direct?.url && !usedUrls.has(urlKey(direct.url))) {
-      usedUrls.add(urlKey(direct.url));
-      return direct;
-    }
-    if (direct?.url) return direct;
+    if (!direct?.url) return null;
+    const fkRaw = direct.fileKey || urlKey(direct.url);
+    const fk = fkRaw.startsWith("File:")
+      ? `File:${normalizeFileKey(fkRaw)}`
+      : fkRaw;
+    if (fk && usedFileKeys.has(fk)) return null;
+    if (fk) usedFileKeys.add(fk);
+    if (direct.url) usedUrls.add(urlKey(direct.url));
+    return direct;
+  };
 
-    const fromPool = nextImg(city, activity);
-    if (fromPool) return fromPool;
-    return softReusePhoto(city);
+  const phBlock = (
+    img: GuideImage | null,
+    name: string,
+    time?: string,
+    opts?: { hero?: boolean; extra?: string },
+  ): string => {
+    const src = img?.url ? safeImg(img.url) : "";
+    const kindLabel =
+      img?.label === "illustrative"
+        ? "Imagen ilustrativa"
+        : img?.label === "area"
+          ? `Zona: ${name}`
+          : img
+            ? "Foto del lugar"
+            : "";
+    const alt = opts?.hero && img ? escapeAttr(name) : "";
+    return `<div class="ph${src ? "" : " ph-empty"}">
+      <span class="ph-fallback" aria-hidden="true"><span class="ph-fallback__time">${esc(time || "")}</span><span class="ph-fallback__name">${esc(name)}</span></span>
+      ${
+        src
+          ? `<img src="${src}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer"${img?.width ? ` width="${img.width}"` : ""}${img?.height ? ` height="${img.height}"` : ""}/>`
+          : ""
+      }
+      ${opts?.extra || ""}
+      ${kindLabel ? `<span class="ph-kind">${esc(kindLabel)}</span>` : ""}
+      ${img?.attribution ? `<span class="ph-credit">${esc(img.attribution)}</span>` : ""}
+    </div>`;
   };
 
   const legs: TransportLeg[] =
@@ -545,10 +592,7 @@ export function renderGuideHtml(params: {
 
   const stayHtml = staysList
     .map((stay) => {
-      const photo =
-        lookupActivityImage(activityImages, stay.city, stay.name) ||
-        nextImg(stay.city, stay.name) ||
-        softReusePhoto(stay.city);
+      const photo = photoForActivity(stay.city, stay.name);
       const nightlyNum = parseEuro(stay.nightly);
       const nightlyShown = nightlyNum
         ? formatEuro(nightlyNum)
@@ -557,7 +601,7 @@ export function renderGuideHtml(params: {
           : stay.nightly;
       return `<article class="stay">
         <div class="poster">
-          ${photo?.url ? `<img src="${esc(photo.url)}" alt="${esc(stay.city)}" loading="lazy" decoding="async" referrerpolicy="no-referrer"/>` : ""}
+          ${phBlock(photo, stay.name)}
           <span class="city-es">${esc(stay.city)}</span>
         </div>
         <div class="body">
@@ -569,7 +613,7 @@ export function renderGuideHtml(params: {
             <div class="pp"><small>Total estancia (${stay.nights} noches)</small><b>${esc(stay.price)}</b></div>
           </div>
           <div class="btns" style="margin-top:14px">
-            <a class="btn solid" href="${esc(stay.bookHref)}" target="_blank" rel="noopener">${esc(stay.bookLabel)}</a>
+            <a class="btn solid" href="${safeHref(stay.bookHref)}" target="_blank" rel="noopener">${esc(stay.bookLabel)}</a>
           </div>
         </div>
       </article>`;
@@ -632,7 +676,7 @@ export function renderGuideHtml(params: {
     return `<div class="transit">
       <span><b>${esc(label)}</b> ${esc(fromCity)} → ${esc(toCity)}${meta ? ` · ${esc(meta)}` : ""}</span>
       <span class="btns">
-        <a class="btn solid" href="${esc(href)}" target="_blank" rel="noopener">${esc(cta)}</a>
+        <a class="btn solid" href="${safeHref(href)}" target="_blank" rel="noopener">${esc(cta)}</a>
       </span>
     </div>`;
   }
@@ -666,17 +710,9 @@ export function renderGuideHtml(params: {
           const tip =
             a.tip?.trim() ||
             "Reserva con antelación si es temporada alta; confirma horarios el día anterior.";
+          const tags = `<span class="tag price">${esc(priceTag)}</span>${isNight ? `<span class="tag noche">Noche</span>` : ""}${a.time ? `<span class="tag time">${esc(a.time)}</span>` : ""}`;
           return `<figure class="act">
-            <div class="ph${img?.url ? "" : " ph-empty"}">
-              ${
-                img?.url
-                  ? `<img src="${esc(img.url)}" alt="${esc(a.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer"/>`
-                  : ""
-              }
-              <span class="tag price">${esc(priceTag)}</span>
-              ${isNight ? `<span class="tag noche">Noche</span>` : ""}
-              ${a.time ? `<span class="tag time">${esc(a.time)}</span>` : ""}
-            </div>
+            ${phBlock(img, a.name, a.time, { extra: tags })}
             <figcaption>
               <div class="act-meta">
                 ${a.time ? `<span class="act-when">${esc(a.time)}</span>` : ""}
@@ -684,7 +720,7 @@ export function renderGuideHtml(params: {
               </div>
               <b>${esc(a.name)}</b>
               <span class="d">${esc(tip)}</span>
-              <a class="yt" href="${esc(yt)}" target="_blank" rel="noopener"><span class="yt-ico" aria-hidden="true"></span> Vídeos en YouTube</a>
+              <a class="yt" href="${safeHref(yt)}" target="_blank" rel="noopener"><span class="yt-ico" aria-hidden="true"></span> Vídeos en YouTube</a>
             </figcaption>
           </figure>`;
         })
@@ -810,9 +846,9 @@ export function renderGuideHtml(params: {
     <div class="videos">
       ${videos
         .map(
-          (v) => `<a class="vid" href="${esc(v.url)}" target="_blank" rel="noopener">
+          (v) => `<a class="vid" href="${safeHref(v.url)}" target="_blank" rel="noopener">
         <div class="vid-thumb">
-          <img src="${esc(v.thumb)}" alt="${esc(v.title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer"/>
+          <img src="${safeImg(v.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"/>
           <div class="vid-play" aria-hidden="true"><span></span></div>
         </div>
         <div class="vid-body">
@@ -853,12 +889,13 @@ html[data-lux="4"] .btn.solid{background:var(--ink);border-color:var(--ink)}
   return `<!DOCTYPE html>
 <html lang="${esc(lang)}" ${styleAttr}>
 <head>
+<meta http-equiv="Content-Security-Policy" content="${escapeAttr(GUIDE_CSP)}"/>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>${esc(plan.title)}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-<link href="${esc(theme.googleFontsHref)}" rel="stylesheet"/>
+<link href="${escapeAttr(safeHttpsUrl(theme.googleFontsHref, "any-https") || theme.googleFontsHref)}" rel="stylesheet"/>
 <style>
 :root{
   --paper-bg:${esc(p.bg)};
@@ -894,6 +931,10 @@ html[data-style="washi"] .seal,html[data-style="hanji"] .seal{border-radius:6px;
 .hero-bg{position:absolute;inset:0;z-index:-2;background:${hero ? `#0d0b10` : `radial-gradient(circle at 30% 20%,color-mix(in srgb,var(--accent) 50%,#000),#0d0b10)`}}
 .hero-bg img.hero-poster{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;z-index:0}
 .hero-bg--video{overflow:hidden;background:#0d0b10}
+.hero-bg--typo,.hero--typo .hero-bg{background:
+  repeating-linear-gradient(-18deg,transparent,transparent 14px,color-mix(in srgb,var(--accent) 14%,transparent) 14px,color-mix(in srgb,var(--accent) 14%,transparent) 15px),
+  linear-gradient(145deg,#14110e,color-mix(in srgb,var(--accent) 35%,#0d0b10))}
+.poster .ph{min-height:240px;height:100%;aspect-ratio:auto}
 .hero-bg--video iframe{position:absolute;left:50%;top:50%;width:100vw;height:56.25vw;min-height:100%;min-width:177.77vh;transform:translate(-50%,-50%) scale(1.18);border:0;pointer-events:none;z-index:1}
 .hero-bg--video .hero-shield{position:absolute;inset:0;z-index:2;pointer-events:auto;background:transparent}
 @media (prefers-reduced-motion:reduce){.hero-bg--video iframe{display:none}}
@@ -986,11 +1027,18 @@ section{padding:56px 0 8px}
 .dnight{font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);border:1.5px solid var(--rule);padding:6px 10px;white-space:nowrap;align-self:start;background:color-mix(in srgb,var(--paper-bg) 70%,transparent)}
 .acts{display:grid;grid-template-columns:1fr;gap:20px;padding:22px 0 8px}
 .act{margin:0;display:grid;grid-template-columns:minmax(220px,38%) 1fr;gap:0 22px;align-items:stretch;background:color-mix(in srgb,var(--paper-bg) 55%,var(--card));border:1px solid var(--rule);overflow:hidden}
-.act .ph{position:relative;min-height:200px;aspect-ratio:16/11;background:#2a2622;overflow:hidden;isolation:isolate}
-.act .ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
-.act .ph::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 45%,rgba(0,0,0,.45));pointer-events:none;z-index:0}
-.act .ph-empty{background:linear-gradient(145deg,var(--rule),var(--card))}
-.act .tag{position:absolute;z-index:1;font-size:11px;font-weight:700;letter-spacing:.04em;padding:4px 8px;line-height:1.2;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.45)}
+.act .ph,.poster .ph{position:relative;min-height:200px;aspect-ratio:16/11;overflow:hidden;isolation:isolate;background:var(--card)}
+.act .ph img,.poster .ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;z-index:1}
+.act .ph::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 45%,rgba(0,0,0,.35));pointer-events:none;z-index:2}
+.ph-fallback{position:absolute;inset:0;z-index:0;display:flex;flex-direction:column;justify-content:flex-end;gap:6px;padding:16px;background:
+  repeating-linear-gradient(-12deg,transparent,transparent 10px,color-mix(in srgb,var(--accent) 8%,transparent) 10px,color-mix(in srgb,var(--accent) 8%,transparent) 11px),
+  linear-gradient(145deg,var(--card),color-mix(in srgb,var(--accent) 16%,var(--rule)));color:var(--ink)}
+.ph-fallback__time{font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:700;color:var(--mute)}
+.ph-fallback__name{font-family:var(--display);font-weight:800;font-size:clamp(1.05rem,2.4vw,1.35rem);line-height:1.15;max-width:18ch}
+.ph-kind,.ph-credit{position:absolute;z-index:3;left:10px;font-size:10px;font-weight:700;letter-spacing:.06em;padding:3px 7px;border-radius:4px;background:rgba(12,10,12,.55);color:#fff}
+.ph-kind{bottom:36px}.ph-credit{bottom:10px;font-weight:500;max-width:90%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ph-empty{background:var(--card)}
+.act .tag{position:absolute;z-index:3;font-size:11px;font-weight:700;letter-spacing:.04em;padding:4px 8px;line-height:1.2;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.45)}
 .act .tag.price{left:10px;bottom:10px;background:rgba(12,10,12,.72);backdrop-filter:blur(4px);font-family:var(--display);font-size:15px;font-weight:800}
 .act .tag.noche{left:10px;top:10px;background:var(--accent)}
 .act .tag.time{right:10px;top:10px;background:rgba(12,10,12,.55);font-size:10px;letter-spacing:.12em;text-transform:uppercase}
@@ -1068,21 +1116,24 @@ footer{margin:48px 0 0;padding:24px 0 48px;font-size:13px;color:var(--mute)}
 </style>
 </head>
 <body>
-<header class="hero">
+<header class="hero${heroVideo || (hero?.url && safeImg(hero.url)) ? "" : " hero--typo"}">
   ${
     (() => {
-      const poster = hero?.url
-        ? `<img class="hero-poster" src="${esc(hero.url)}" alt="" decoding="async" referrerpolicy="no-referrer"/>`
-        : heroVideo?.thumb
-          ? `<img class="hero-poster" src="${esc(heroVideo.thumb)}" alt="" decoding="async" referrerpolicy="no-referrer"/>`
-          : "";
       if (heroVideo) {
-        // No inert here — it can block muted autoplay in Chromium.
-        // Poster stays under the iframe as fallback while the stream starts.
+        const posterSrc = heroPosterUrl ? safeImg(heroPosterUrl) : "";
+        const ytId = /^[\w-]{6,20}$/.test(heroVideo.id) ? heroVideo.id : "";
+        const poster = posterSrc
+          ? `<img class="hero-poster" src="${posterSrc}" alt="${escapeAttr(destination)}" decoding="async" referrerpolicy="no-referrer"/>`
+          : "";
+        if (!ytId) {
+          return poster
+            ? `<div class="hero-bg" role="img" aria-label="${esc(destination)}">${poster}</div>`
+            : `<div class="hero-bg hero-bg--typo" aria-hidden="true"></div>`;
+        }
         return `<div class="hero-bg hero-bg--video" aria-hidden="true">
     ${poster}
     <iframe
-      src="https://www.youtube.com/embed/${esc(heroVideo.id)}?autoplay=1&amp;mute=1&amp;muted=1&amp;controls=0&amp;loop=1&amp;playlist=${esc(heroVideo.id)}&amp;playsinline=1&amp;rel=0&amp;modestbranding=1&amp;iv_load_policy=3&amp;fs=0&amp;disablekb=1&amp;cc_load_policy=0&amp;origin=${encOrigin()}"
+      src="https://www.youtube.com/embed/${ytId}?autoplay=1&amp;mute=1&amp;muted=1&amp;controls=0&amp;loop=1&amp;playlist=${ytId}&amp;playsinline=1&amp;rel=0&amp;modestbranding=1&amp;iv_load_policy=3&amp;fs=0&amp;disablekb=1&amp;cc_load_policy=0&amp;origin=${encOrigin()}"
       title="${esc(heroVideo.title)}"
       allow="autoplay; encrypted-media; picture-in-picture"
       allowfullscreen
@@ -1092,7 +1143,11 @@ footer{margin:48px 0 0;padding:24px 0 48px;font-size:13px;color:var(--mute)}
     <div class="hero-shield" aria-hidden="true"></div>
   </div>`;
       }
-      return `<div class="hero-bg" role="img" aria-label="${esc(destination)}">${poster}</div>`;
+      const still = hero?.url && (!hero.width || hero.width >= 1280) ? safeImg(hero.url) : "";
+      if (still) {
+        return `<div class="hero-bg" role="img" aria-label="${esc(destination)}"><img class="hero-poster" src="${still}" alt="${escapeAttr(destination)}" decoding="async" referrerpolicy="no-referrer"/></div>`;
+      }
+      return `<div class="hero-bg hero-bg--typo" aria-hidden="true"></div>`;
     })()
   }
   ${heroOrnament(theme)}
@@ -1160,9 +1215,9 @@ ${divider(theme)}
 <footer>
   <div class="wrap">
     Consultado: ${esc(consulted)} · ${esc(theme.mood)} · estilo ${esc(theme.style)}
-    · <a href="${esc(booking.flightsSkyscanner)}" target="_blank" rel="noopener">Skyscanner</a>
-    · <a href="${esc(booking.hotelsBooking)}" target="_blank" rel="noopener">Booking</a>
-    · <a href="${esc(booking.activitiesGetYourGuide)}" target="_blank" rel="noopener">GetYourGuide</a>
+    · <a href="${safeHref(booking.flightsSkyscanner)}" target="_blank" rel="noopener">Skyscanner</a>
+    · <a href="${safeHref(booking.hotelsBooking)}" target="_blank" rel="noopener">Booking</a>
+    · <a href="${safeHref(booking.activitiesGetYourGuide)}" target="_blank" rel="noopener">GetYourGuide</a>
   </div>
 </footer>
 </body>

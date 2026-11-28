@@ -1,4 +1,5 @@
 import type { GuideImage } from "./types";
+import { wikimediaHeaders } from "./http-ua";
 
 type WikiSearchResponse = {
   query?: {
@@ -80,7 +81,7 @@ async function searchFileTitles(query: string, limit = 5): Promise<string[]> {
   api.searchParams.set("origin", "*");
 
   const res = await fetch(api.toString(), {
-    headers: { "User-Agent": "PortfolioTravelPlanner/1.0 (portfolio demo)" },
+    headers: wikimediaHeaders(),
     signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) return [];
@@ -106,7 +107,7 @@ async function resolveImage(
   api.searchParams.set("origin", "*");
 
   const res = await fetch(api.toString(), {
-    headers: { "User-Agent": "PortfolioTravelPlanner/1.0 (portfolio demo)" },
+    headers: wikimediaHeaders(),
     signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) return null;

@@ -25,6 +25,7 @@ templates/**/node_modules/
 .DS_Store
 *.pem
 .tmp-react-demo-build/
+.tmp/
 
 # debug
 npm-debug.log*
@@ -34,7 +35,7 @@ yarn-error.log*
 
 # env files
 .env*
-.env.example
+!.env.example
 
 # python
 __pycache__/

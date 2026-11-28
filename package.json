@@ -11,6 +11,8 @@
     "build:react-demo": "node scripts/build-react-demo.mjs",
     "start": "next start",
     "lint": "eslint",
+    "audit:images": "tsx scripts/audit-images.ts",
+    "test:guide-security": "tsx scripts/test-guide-security.ts",
     "postinstall": "echo \"npm install OK\""
   },
   "dependencies": {
@@ -27,11 +29,13 @@
     "@react-three/fiber": "^9.6.1",
     "@react-three/postprocessing": "^3.0.4",
     "@supabase/supabase-js": "^2.106.2",
+    "@tailwindcss/postcss": "^4.3.5",
     "@types/dompurify": "^3.0.5",
     "@types/react-syntax-highlighter": "^15.5.13",
     "@uiw/react-codemirror": "^4.25.4",
     "@vercel/analytics": "^1.5.0",
     "archiver": "^7.0.1",
+    "autoprefixer": "^10.7.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "dompurify": "^3.3.1",
@@ -40,6 +44,7 @@
     "gray-matter": "^4.0.3",
     "gsap": "^3.14.2",
     "html2canvas": "^1.4.1",
+    "image-size": "^2.2.0",
     "jspdf": "^3.0.4",
     "katex": "^0.16.28",
     "lucide-react": "^0.577.0",
@@ -51,6 +56,7 @@
     "next-intl": "^4.8.3",
     "nodemailer": "^7.0.13",
     "ogl": "^1.0.11",
+    "postcss": "^8.5.33",
     "postprocessing": "^6.38.3",
     "react": "19.1.0",
     "react-country-flag": "^3.1.0",
@@ -61,24 +67,24 @@
     "react-syntax-highlighter": "^16.1.0",
     "remark-gfm": "^4.0.1",
     "tailwind-merge": "^3.3.1",
+    "tailwindcss": "^4.3.5",
     "three": "^0.183.2",
-    "three.quarks": "^0.17.0",
-    "@tailwindcss/postcss": "^4.3.5",
-    "autoprefixer": "^10.7.0",
-    "postcss": "^8.5.33",
-    "tailwindcss": "^4.3.5"
+    "three.quarks": "^0.17.0"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
     "@types/archiver": "^7.0.0",
+    "@types/image-size": "^0.7.0",
     "@types/node": "^20",
     "@types/nodemailer": "^7.0.11",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/three": "^0.183.1",
+    "dotenv": "^18.0.10",
     "eslint": "^9",
     "eslint-config-next": "15.5.0",
     "pg": "^8.21.0",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }

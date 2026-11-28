@@ -1,28 +1,21 @@
 import type { ItineraryPlan } from "./itinerary-schema";
 import type { GuideImage } from "./types";
+import { isOpenverseEnabled, wikimediaHeaders } from "./http-ua";
+import { validateImageUrl } from "./validate-image";
 
 export type ActivityImageKey = string; // `${city}::${activity}`
 
-const UA = "PortfolioTravelPlanner/1.0 (portfolio demo)";
+const IMAGE_BUDGET_MS = 25_000;
+const CARD_MIN_W = 640;
+const HERO_MIN_W = 1280;
+const THUMB_REQUEST_W = 960;
 
 /** Junk that must never appear on travel cards / hero. */
 const BAD_ASSET =
-  /map|locator|flag|coat.?of.?arms|diagram|modis|satellite|\.svg|banner|black.?and.?white|blanco.?y.?negro|b&w|sepia|engraving|woodcut|etching|lithograph|postcard|manuscript|painting of|mural|conquista|soldiers?|military|parade|banda militar|tropa|ej[eé]rcito|army|troops|19th|18th|17th|siglo\s*(x+|i+v?|\d)|(?:^|[^\d])(1[5-9]\d{2})(?:[^\d]|$)|a[nñ]o\s*1[789]\d{2}|circa?\s*1[789]\d{2}|inauguraci[oó]n|vintage|old.?photo|fotografi[aá]\s*hist|historical.?photo|newspaper|scan_|book.?cover|infographic|emblem|seal of|crest of|disambiguation|desambiguaci|subte|estaci[oó]n de|metro de|plantilla:|template:|category:|anexo:|lista de|list of/i;
+  /map|locator|flag|coat.?of.?arms|diagram|modis|satellite|\.svg|\.djvu|page\d+-|banner|black.?and.?white|blanco.?y.?negro|b&w|sepia|engraving|woodcut|etching|lithograph|postcard|manuscript|painting of|\bpainting\b|oil.?on.?canvas|\b(sisley|monet|manet|renoir|van.?gogh|cezanne|pissarro)\b|mural|conquista|soldiers?|military|parade|banda militar|tropa|ej[eé]rcito|army|troops|19th|18th|17th|xixe|xviiie?|xvii\b|siglo\s*(x+|i+v?|\d)|(?:^|[^\d])(1[5-9]\d{2})(?:[^\d]|$)|a[nñ]o\s*1[789]\d{2}|circa?\s*1[789]\d{2}|inauguraci[oó]n|vintage|old.?photo|fotografi[aá]\s*hist|historical.?photo|newspaper|scan_|book.?cover|infographic|emblem|seal of|crest of|disambiguation|desambiguaci|subte|estaci[oó]n de|metro de|plantilla:|template:|category:|anexo:|lista de|list of|cartel|election|electoral|poster|portrait|retrato|fashion.?week|runway|poema|poem of|score\.|sheet.?music|fotomontagg|photomontage|fantasm|kendall.?jackson|farm.?to.?table|napa valley/i;
 
 function keyFor(city: string, activity: string): ActivityImageKey {
   return `${city.trim()}::${activity.trim()}`.toLowerCase();
-}
-
-/** Strip tracking query so the same file isn't reused via ?utm=… */
-function urlKey(url: string): string {
-  try {
-    const u = new URL(url);
-    u.search = "";
-    u.hash = "";
-    return u.toString();
-  } catch {
-    return url.split("?")[0];
-  }
 }
 
 function norm(s: string): string {
@@ -31,6 +24,30 @@ function norm(s: string): string {
     .normalize("NFD")
     .replace(/\p{M}/gu, "")
     .trim();
+}
+
+function normalizeCommonsFileName(raw: string): string {
+  return raw
+    .replace(/^File:/i, "")
+    .trim()
+    // Wikimedia thumbnails: 960px-Foo.jpg → Foo.jpg
+    .replace(/^\d+px-/i, "");
+}
+
+function fileKeyOf(name?: string, url?: string): string {
+  if (name) {
+    const n = normalizeCommonsFileName(name);
+    if (n) return `File:${n}`;
+  }
+  if (!url) return "";
+  try {
+    const path = new URL(url).pathname;
+    const m = path.match(/\/([^/]+\.(jpe?g|png|webp))$/i);
+    if (m) return `File:${normalizeCommonsFileName(decodeURIComponent(m[1]))}`;
+  } catch {
+    /* ignore */
+  }
+  return url.split("?")[0];
 }
 
 function landmarkCore(activity: string): string {
@@ -47,10 +64,12 @@ function usableThumb(src?: string, title = ""): string | null {
   if (!src) return null;
   if (BAD_ASSET.test(src) || BAD_ASSET.test(title)) return null;
   if (/\.svg($|\?)/i.test(src)) return null;
+  // Never use Openverse Wikimedia proxy thumbs
+  if (/api\.openverse\.org\/.+\/thumb\/?/i.test(src)) return null;
   return src;
 }
 
-/** Reject photos that clearly belong to another famous place. */
+/** Keep for now — geo check arrives in Phase 2. */
 function conflictsWithCity(title: string, city: string): boolean {
   const cityN = norm(city);
   const blob = norm(title);
@@ -60,18 +79,25 @@ function conflictsWithCity(title: string, city: string): boolean {
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length > 3 && !/^(norte|sur|atol|atolon|island|isla)$/.test(t));
   if (cityTok.some((t) => blob.includes(t))) return false;
-  return /launceston|tasmania|australia|sydney|melbourne|tokyo|kyoto|osaka|london|paris|new york|nyc|roma|rome|berlin|bangkok|dubai|singapore|toronto|vancouver|cairo|moscow|beijing/i.test(
+  return /launceston|tasmania|australia|sydney|melbourne|tokyo|kyoto|osaka|london|paris|new york|nyc|roma|rome|berlin|bangkok|dubai|singapore|toronto|vancouver|california|napa|sonoma|cairo|moscow|beijing|chile|valdivia|santiago de chile|argentina|buenos aires|brazil|brasil|rio de janeiro|mexico|cdmx|peru|lima|colombia|bogot[aá]|\bcali\b|ecuador|bolivia|uruguay|venezuela|iceland|reykjavik|morocco|marrakech|india|mumbai|delhi|vietnam|hanoi|indonesia|bali|philippines|manila/i.test(
     blob,
   );
 }
 
-async function fetchJson<T>(url: string): Promise<T | null> {
+async function fetchJson<T>(
+  url: string,
+  signal?: AbortSignal,
+): Promise<T | null> {
   try {
     const res = await fetch(url, {
-      headers: { "User-Agent": UA, Accept: "application/json" },
-      signal: AbortSignal.timeout(12000),
+      headers: wikimediaHeaders(),
+      signal: signal ?? AbortSignal.timeout(8000),
     });
-    if (res.status === 429) return null;
+    if (res.status === 429) {
+      const ra = Number(res.headers.get("Retry-After") || "1");
+      await new Promise((r) => setTimeout(r, Math.min(4000, ra * 1000)));
+      return null;
+    }
     if (!res.ok) return null;
     const ct = res.headers.get("content-type") || "";
     if (!ct.includes("json")) return null;
@@ -81,23 +107,95 @@ async function fetchJson<T>(url: string): Promise<T | null> {
   }
 }
 
-type PageThumb = { title: string; url: string };
+type PageThumb = {
+  title: string;
+  url: string;
+  fileKey: string;
+  width?: number;
+  height?: number;
+};
 
-/** Few HTTP calls: pipe many titles into pageimages. */
+function titleCandidates(activity: string, city: string): string[] {
+  const raw = activity.trim();
+  const core = landmarkCore(raw);
+  const words = core.split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  const add = (...xs: string[]) => {
+    for (const x of xs) {
+      const t = x.trim();
+      if (t.length > 2) out.push(t);
+    }
+  };
+  add(core, raw, words.slice(0, 5).join(" "), words.slice(0, 4).join(" "));
+  if (city) {
+    add(`${core} (${city})`, `${words.slice(0, 4).join(" ")} (${city})`, city);
+  }
+  if (/museo del prado|\bprado\b/i.test(raw)) add("Museo del Prado");
+  if (/thyssen/i.test(raw)) add("Museo Thyssen-Bornemisza");
+  if (/d['']orsay|orsay/i.test(raw)) add("Musée d'Orsay");
+  if (/louvre/i.test(raw)) add("Louvre");
+  if (/eiffel/i.test(raw)) add("Eiffel Tower");
+  if (/notre.?dame/i.test(raw)) add("Notre-Dame de Paris");
+  if (/sacr[eé].?c[oœ]ur|sacre.?coeur/i.test(raw)) add("Sacré-Cœur");
+  if (/tuileries/i.test(raw)) add("Jardin des Tuileries");
+  if (/marais/i.test(raw)) add("Le Marais");
+  if (/montmartre/i.test(raw)) add("Montmartre");
+  if (/saint.?germain/i.test(raw)) add("Saint-Germain-des-Prés");
+  if (/galeries lafayette/i.test(raw)) add("Galeries Lafayette");
+  if (/shard/i.test(raw)) add("The Shard");
+  if (/westminster/i.test(raw)) add("Westminster Abbey");
+  if (/sagrada/i.test(raw)) add("Sagrada Família");
+  if (/four seasons/i.test(raw)) add(`Four Seasons Hotel ${city}`);
+  return [...new Set(out)];
+}
+
+function scoreCandidate(
+  candidate: string,
+  pageTitle: string,
+  activity: string,
+  city: string,
+): number {
+  if (BAD_ASSET.test(pageTitle)) return -100;
+  if (conflictsWithCity(pageTitle, city)) return -50;
+  const t = norm(pageTitle);
+  const a = norm(activity);
+  const cand = norm(candidate);
+  let score = 0;
+  if (t === cand) score += 20;
+  else if (t.includes(cand) || cand.includes(t)) score += 12;
+  const tokens = a.split(/[^a-z0-9]+/).filter((x) => x.length > 3);
+  let hits = 0;
+  for (const tok of tokens) {
+    if (t.includes(tok)) {
+      hits += 1;
+      score += tok.length > 5 ? 5 : 2;
+    }
+  }
+  if (hits === 0 && tokens.length > 0) score -= 8;
+  const c = norm(city);
+  if (c && (t === c || t === `ciudad de ${c}`)) score -= 15;
+  return score;
+}
+
 async function batchPageImages(
   titles: string[],
   lang: "es" | "en",
+  signal?: AbortSignal,
 ): Promise<Map<string, PageThumb>> {
   const out = new Map<string, PageThumb>();
-  const unique = [...new Set(titles.map((t) => t.trim()).filter((t) => t.length > 2))];
+  const unique = [
+    ...new Set(titles.map((t) => t.trim()).filter((t) => t.length > 2)),
+  ];
   for (let i = 0; i < unique.length; i += 20) {
+    if (signal?.aborted) break;
     const chunk = unique.slice(i, i + 20);
     const api = new URL(`https://${lang}.wikipedia.org/w/api.php`);
     api.searchParams.set("action", "query");
     api.searchParams.set("format", "json");
+    api.searchParams.set("formatversion", "2");
     api.searchParams.set("prop", "pageimages");
-    api.searchParams.set("piprop", "thumbnail");
-    api.searchParams.set("pithumbsize", "1280");
+    api.searchParams.set("piprop", "thumbnail|name|original");
+    api.searchParams.set("pithumbsize", String(THUMB_REQUEST_W));
     api.searchParams.set("redirects", "1");
     api.searchParams.set("titles", chunk.join("|"));
     api.searchParams.set("origin", "*");
@@ -105,16 +203,15 @@ async function batchPageImages(
       query?: {
         redirects?: { from: string; to: string }[];
         normalized?: { from: string; to: string }[];
-        pages?: Record<
-          string,
-          {
-            title?: string;
-            missing?: boolean;
-            thumbnail?: { source?: string };
-          }
-        >;
+        pages?: {
+          title?: string;
+          missing?: boolean;
+          thumbnail?: { source?: string; width?: number; height?: number };
+          original?: { source?: string; width?: number; height?: number };
+          pageimage?: string;
+        }[];
       };
-    }>(api.toString());
+    }>(api.toString(), signal);
     if (!data?.query) continue;
 
     const alias = new Map<string, string>();
@@ -122,12 +219,20 @@ async function batchPageImages(
     for (const r of data.query.redirects || []) alias.set(norm(r.from), r.to);
 
     const byTitle = new Map<string, PageThumb>();
-    for (const page of Object.values(data.query.pages ?? {})) {
+    for (const page of data.query.pages ?? []) {
       if (!page?.title || page.missing || BAD_ASSET.test(page.title)) continue;
-      const url = usableThumb(page.thumbnail?.source, page.title);
+      const thumb = page.thumbnail;
+      const url = usableThumb(thumb?.source || page.original?.source, page.title);
       if (!url) continue;
-      const thumb = { title: page.title, url };
-      byTitle.set(norm(page.title), thumb);
+      const fileKey = fileKeyOf(page.pageimage || page.title, url);
+      const entry: PageThumb = {
+        title: page.title,
+        url,
+        fileKey,
+        width: thumb?.width || page.original?.width,
+        height: thumb?.height || page.original?.height,
+      };
+      byTitle.set(norm(page.title), entry);
     }
 
     for (const asked of chunk) {
@@ -144,155 +249,26 @@ async function batchPageImages(
   return out;
 }
 
-/**
- * Candidate Wikipedia titles for an activity — no search API (avoids 429).
- * Landmark-name aliases are pattern-based, not country lists.
- */
-function titleCandidates(activity: string, city: string): string[] {
-  const raw = activity.trim();
-  const core = landmarkCore(raw);
-  const words = core.split(/\s+/).filter(Boolean);
-  const out: string[] = [];
-
-  const add = (...xs: string[]) => {
-    for (const x of xs) {
-      const t = x.trim();
-      if (t.length > 2) out.push(t);
-    }
-  };
-
-  add(core, raw, words.slice(0, 5).join(" "), words.slice(0, 4).join(" "));
-  if (city) {
-    add(`${core} (${city})`, `${words.slice(0, 4).join(" ")} (${city})`);
-  }
-
-  // Pattern aliases (work worldwide when the name appears in the activity)
-  if (/antropolog/i.test(raw)) add("Museo Nacional de Antropología");
-  if (/chapultepec/i.test(raw)) {
-    add("Bosque de Chapultepec", "Castillo de Chapultepec");
-  }
-  if (/bellas artes/i.test(raw)) add("Palacio de Bellas Artes");
-  if (/z[oó]calo/i.test(raw)) add("Zócalo", "Plaza de la Constitución (Ciudad de México)");
-  if (/mercado de san juan/i.test(raw)) add("Mercado de San Juan");
-  if (/frida|kahlo|azul/i.test(raw)) add("Museo Frida Kahlo");
-  if (/teotihuac/i.test(raw)) add("Teotihuacán");
-  if (/xochimilco/i.test(raw)) add("Xochimilco");
-  if (/malba/i.test(raw)) add("Museo de Arte Latinoamericano de Buenos Aires", "MALBA");
-  if (/aten(eo)?|grand splendid/i.test(raw)) add("El Ateneo Grand Splendid");
-  if (/teatro col[oó]n/i.test(raw)) add("Teatro Colón");
-  if (/plaza de mayo/i.test(raw)) add("Plaza de Mayo");
-  if (/casa rosada/i.test(raw)) add("Casa Rosada");
-  if (/recoleta/i.test(raw) && /cementerio|cemetery/i.test(raw)) {
-    add("Cementerio de la Recoleta");
-  }
-  if (/llao/i.test(raw)) add("Hotel Llao Llao");
-  if (/campanario/i.test(raw)) add("Cerro Campanario");
-  if (/catedral/i.test(raw) && /bariloche|cerro/i.test(`${raw} ${city}`)) {
-    add("Cerro Catedral");
-  }
-  if (/shinjuku.?gyoen/i.test(raw)) add("Shinjuku Gyoen");
-  if (/shibuya/i.test(raw)) add("Shibuya");
-  if (/senso-?ji|sensō-?ji|asakusa/i.test(raw)) add("Sensō-ji");
-  if (/fushimi|inari/i.test(raw)) add("Fushimi Inari-taisha");
-  if (/arashiyama/i.test(raw)) add("Arashiyama");
-  if (/polanco/i.test(raw)) add("Polanco (Ciudad de México)");
-  if (/hundertwasser/i.test(raw)) {
-    add("Hundertwasserhaus", "KunstHausWien");
-  }
-  if (/prater/i.test(raw)) add("Wurstelprater", "Prater");
-  if (/noria|riesenrad|wiener riesenrad/i.test(raw)) add("Wiener Riesenrad");
-  if (/sch[oö]nbrunn/i.test(raw)) add("Schloss Schönbrunn");
-  if (/stephansdom|stephan(s)?platz/i.test(raw)) add("Stephansdom");
-  if (/belvedere/i.test(raw)) add("Belvedere, Vienna");
-  if (/sagrada/i.test(raw)) add("Sagrada Família");
-  if (/park g[uü]ell|güell/i.test(raw)) add("Park Güell");
-  if (/colosseum|coliseo|colosseo/i.test(raw)) add("Colosseum");
-  if (/eiffel/i.test(raw)) add("Eiffel Tower");
-  if (/tower bridge/i.test(raw)) add("Tower Bridge");
-  if (/times square/i.test(raw)) add("Times Square");
-  if (/central park/i.test(raw)) add("Central Park");
-  if (/museo del prado|\bprado\b/i.test(raw)) add("Museo del Prado");
-  if (/thyssen/i.test(raw)) add("Museo Thyssen-Bornemisza");
-  if (/reina sof[ií]a|reina sofia/i.test(raw)) add("Museo Nacional Centro de Arte Reina Sofía");
-  if (/buen retiro|\bretiro\b/i.test(raw)) add("Parque del Retiro");
-  if (/atocha/i.test(raw)) add("Estación de Atocha", "Madrid Atocha railway station");
-  if (/gran v[ií]a/i.test(raw)) add("Gran Vía, Madrid");
-  if (/plaza mayor/i.test(raw)) add("Plaza Mayor, Madrid");
-  if (/shard/i.test(raw)) add("The Shard");
-  if (/westminster/i.test(raw)) add("Westminster Abbey");
-  if (/borough market/i.test(raw)) add("Borough Market");
-  if (/four seasons/i.test(raw)) add(`Four Seasons Hotel ${city}`, "Four Seasons Hotel Madrid");
-  if (/ritz/i.test(raw) && city) add(`The Ritz ${city}`, `Hotel Ritz ${city}`);
-  if (/mandarin|oriental/i.test(raw) && city) add(`Mandarin Oriental ${city}`);
-  if (/maldives|maldiv|mal[eé]\b|atol/i.test(`${raw} ${city}`)) {
-    add("Maldives", "Malé", "Overwater bungalow", `${city} beach`);
-  }
-  if (/overwater|bungalow|villa acu|water villa/i.test(raw)) {
-    add("Overwater bungalow", `${city} resort`);
-  }
-  // Airport → airport page (better than random city history)
-  if (/aeropuerto|airport|benito ju[aá]rez/i.test(raw)) {
-    add(
-      `Aeropuerto Internacional de ${city}`,
-      "Aeropuerto Internacional de la Ciudad de México",
-      city ? `${city} International Airport` : "",
-    );
-  }
-
-  return [...new Set(out)];
-}
-
-function scoreCandidate(
-  candidate: string,
-  pageTitle: string,
-  activity: string,
-  city: string,
-): number {
-  if (BAD_ASSET.test(pageTitle)) return -100;
-  const t = norm(pageTitle);
-  const a = norm(activity);
-  const c = norm(city);
-  const cand = norm(candidate);
-  let score = 0;
-
-  // Exact / near-exact candidate hit is strong
-  if (t === cand) score += 20;
-  else if (t.includes(cand) || cand.includes(t)) score += 12;
-
-  const tokens = a.split(/[^a-z0-9]+/).filter((x) => x.length > 3);
-  let hits = 0;
-  for (const tok of tokens) {
-    if (t.includes(tok)) {
-      hits += 1;
-      score += tok.length > 5 ? 5 : 2;
-    }
-  }
-  if (hits === 0 && tokens.length > 0) score -= 8;
-
-  if (c && (t === c || t === `ciudad de ${c}`)) score -= 15;
-  if (pageTitle.length < 60) score += 1;
-  return score;
-}
-
 async function commonsPhoto(
   query: string,
-  used: Set<string>,
+  usedFiles: Set<string>,
   cityHint = "",
+  signal?: AbortSignal,
+  minWidth = CARD_MIN_W,
 ): Promise<GuideImage | null> {
-  const isUsed = (url: string) => used.has(urlKey(url));
   const api = new URL("https://commons.wikimedia.org/w/api.php");
   api.searchParams.set("action", "query");
   api.searchParams.set("format", "json");
   api.searchParams.set("generator", "search");
   api.searchParams.set(
     "gsrsearch",
-    `${query} -map -plan -pdf -svg -diagram -flag -banner -engraving -postcard -military -soldiers -parade -satellite -MODIS -"black and white" -sepia`,
+    `${query} -map -plan -pdf -svg -diagram -flag -banner -engraving -postcard -military -soldiers -parade -satellite -MODIS -"black and white" -sepia -poster -election`,
   );
   api.searchParams.set("gsrnamespace", "6");
   api.searchParams.set("gsrlimit", "10");
   api.searchParams.set("prop", "imageinfo");
-  api.searchParams.set("iiprop", "url|mime|extmetadata");
-  api.searchParams.set("iiurlwidth", "1280");
+  api.searchParams.set("iiprop", "url|mime|size|extmetadata");
+  api.searchParams.set("iiurlwidth", String(THUMB_REQUEST_W));
   api.searchParams.set("origin", "*");
   const data = await fetchJson<{
     query?: {
@@ -303,6 +279,10 @@ async function commonsPhoto(
           imageinfo?: {
             url?: string;
             thumburl?: string;
+            thumbwidth?: number;
+            thumbheight?: number;
+            width?: number;
+            height?: number;
             mime?: string;
             extmetadata?: {
               DateTime?: { value?: string };
@@ -312,59 +292,111 @@ async function commonsPhoto(
         }
       >;
     };
-  }>(api.toString());
+  }>(api.toString(), signal);
 
   for (const page of Object.values(data?.query?.pages ?? {})) {
+    if (signal?.aborted) return null;
     const title = page.title || "";
     if (BAD_ASSET.test(title)) continue;
     if (cityHint && conflictsWithCity(title, cityHint)) continue;
+    if (cityHint) {
+      const cityN = norm(cityHint);
+      const titleN = norm(title);
+      const toks = cityN
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 3);
+      const aliases: Record<string, string[]> = {
+        male: ["maldives", "maldiv", "hulhumale", "maafushi", "malé"],
+        paris: ["parisien", "parís"],
+        roma: ["rome", "romana"],
+        rome: ["roma", "romana"],
+      };
+      const extra = aliases[cityN] || [];
+      const cityHit =
+        titleN.includes(cityN) ||
+        toks.some((t) => titleN.includes(t)) ||
+        extra.some((a) => titleN.includes(norm(a)));
+      if (!cityHit) continue;
+    }
+    const fk = fileKeyOf(title);
+    if (fk && usedFiles.has(fk)) continue;
     const info = page.imageinfo?.[0];
     if (!info?.mime?.startsWith("image/") || info.mime.includes("svg")) continue;
     const url = usableThumb(info.thumburl || info.url, title);
-    if (!url || isUsed(url)) continue;
+    if (!url) continue;
+    const w = info.thumbwidth || info.width;
+    const h = info.thumbheight || info.height;
+    if (w != null && w < minWidth) continue;
     const when =
       info.extmetadata?.DateTimeOriginal?.value ||
       info.extmetadata?.DateTime?.value ||
       "";
     if (/^1[789]\d{2}/.test(when)) continue;
+
+    const ok = await validateImageUrl(url, {
+      minWidth,
+      knownWidth: w,
+      knownHeight: h,
+      signal,
+    });
+    if (!ok) continue;
+    if (fk) usedFiles.add(fk);
     return {
-      url,
+      url: ok.url,
       title: title.replace(/^File:/i, ""),
       attribution: "Wikimedia Commons",
       query,
+      fileKey: fk,
+      width: ok.width ?? w,
+      height: ok.height ?? h,
+      label: "place",
     };
   }
   return null;
 }
 
+/** Kept behind ENABLE_OPENVERSE (default off). Never uses /thumb/ proxy. */
 async function openversePhoto(
   query: string,
-  used: Set<string>,
+  usedFiles: Set<string>,
+  signal?: AbortSignal,
 ): Promise<GuideImage | null> {
+  if (!isOpenverseEnabled()) return null;
   const api = new URL("https://api.openverse.org/v1/images/");
   api.searchParams.set("q", query);
   api.searchParams.set("page_size", "8");
   api.searchParams.set("license", "pdm,cc0,by,by-sa");
-  api.searchParams.set("format", "json");
   const data = await fetchJson<{
     results?: {
       title?: string;
       url?: string;
       thumbnail?: string;
-      foreign_landing_url?: string;
+      id?: string;
     }[];
-  }>(api.toString());
+  }>(api.toString(), signal);
   for (const hit of data?.results || []) {
     const title = hit.title || query;
     if (BAD_ASSET.test(title) || BAD_ASSET.test(hit.url || "")) continue;
-    if (conflictsWithCity(title, query)) continue;
-    const url = usableThumb(hit.thumbnail || hit.url, title);
-    if (!url || used.has(urlKey(url))) continue;
+    // Prefer direct url — never Openverse Wikimedia thumb proxy
+    const url = usableThumb(hit.url, title);
+    if (!url) continue;
+    const fk = fileKeyOf(undefined, url) || (hit.id ? `openverse:${hit.id}` : "");
+    if (fk && usedFiles.has(fk)) continue;
+    const ok = await validateImageUrl(url, {
+      minWidth: CARD_MIN_W,
+      signal,
+    });
+    if (!ok) continue;
+    if (fk) usedFiles.add(fk);
     return {
-      url,
+      url: ok.url,
       title,
       attribution: "Openverse",
       query,
+      fileKey: fk,
+      width: ok.width,
+      height: ok.height,
+      label: "illustrative",
     };
   }
   return null;
@@ -373,42 +405,67 @@ async function openversePhoto(
 async function wikiSummaryThumb(
   title: string,
   lang: "es" | "en",
+  signal?: AbortSignal,
+  minWidth = CARD_MIN_W,
 ): Promise<GuideImage | null> {
   const slug = encodeURIComponent(title.replace(/ /g, "_"));
   const data = await fetchJson<{
     title?: string;
     type?: string;
-    thumbnail?: { source?: string };
-    originalimage?: { source?: string };
-  }>(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${slug}`);
+    thumbnail?: { source?: string; width?: number; height?: number };
+    originalimage?: { source?: string; width?: number; height?: number };
+  }>(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${slug}`, signal);
   if (!data || data.type === "disambiguation") return null;
   if (BAD_ASSET.test(data.title || title)) return null;
-  const url =
-    usableThumb(data.thumbnail?.source, data.title || title) ||
-    usableThumb(data.originalimage?.source, data.title || title);
+  const src = data.originalimage?.source || data.thumbnail?.source;
+  const w = data.originalimage?.width || data.thumbnail?.width;
+  const h = data.originalimage?.height || data.thumbnail?.height;
+  const url = usableThumb(src, data.title || title);
   if (!url) return null;
+  if (w != null && w < minWidth) return null;
+  const ok = await validateImageUrl(url, {
+    minWidth,
+    knownWidth: w,
+    knownHeight: h,
+    signal,
+  });
+  if (!ok) return null;
   return {
-    url,
+    url: ok.url,
     title: data.title || title,
     attribution: `Wikipedia ${lang}`,
     query: title,
+    fileKey: fileKeyOf(data.title, url),
+    width: ok.width ?? w,
+    height: ok.height ?? h,
+    label: "place",
   };
 }
 
+export type ActivityImageResult = {
+  byActivity: Map<ActivityImageKey, GuideImage>;
+  cityFallbacks: GuideImage[];
+  heroCityImage: GuideImage | null;
+  ms: number;
+  resolved: number;
+  placeholders: number;
+};
+
 /**
- * Solid image map:
- * 1) Guess Wikipedia titles from activity names (0 search API calls)
- * 2) Batch pageimages (2 HTTP calls total for es+en)
- * 3) Assign uniquely — never the same URL twice
- * 4) Commons only for remaining misses
- * 5) City Wikipedia summary for hero
+ * Resolve activity/stay images with:
+ * - 25s global budget
+ * - uniqueness by Commons File: key
+ * - server validation before return
+ * - no soft-reuse across places
  */
 export async function fetchActivityImageMap(
   plan: ItineraryPlan,
-): Promise<{
-  byActivity: Map<ActivityImageKey, GuideImage>;
-  cityFallbacks: GuideImage[];
-}> {
+): Promise<ActivityImageResult> {
+  const t0 = Date.now();
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), IMAGE_BUDGET_MS);
+  const signal = ac.signal;
+
   const jobs: { city: string; activity: string; key: ActivityImageKey }[] = [];
   const seenJob = new Set<string>();
   const pushJob = (city: string, name: string) => {
@@ -438,56 +495,75 @@ export async function fetchActivityImageMap(
   }));
   const allTitles = withCandidates.flatMap((j) => j.candidates);
 
-  const [esPages, enPages, citySummaries] = await Promise.all([
-    batchPageImages(allTitles, "es"),
-    batchPageImages(allTitles, "en"),
-    Promise.all(
-      cities.map(async (city) => {
-        for (const lang of ["es", "en"] as const) {
-          const sum = await wikiSummaryThumb(city, lang);
-          if (sum) return { ...sum, query: `${city}::hero` };
-        }
-        return null;
-      }),
-    ),
-  ]);
+  let esPages = new Map<string, PageThumb>();
+  let enPages = new Map<string, PageThumb>();
+  try {
+    [esPages, enPages] = await Promise.all([
+      batchPageImages(allTitles, "es", signal),
+      batchPageImages(allTitles, "en", signal),
+    ]);
+  } catch {
+    /* budget */
+  }
 
   const byActivity = new Map<ActivityImageKey, GuideImage>();
-  const usedUrls = new Set<string>();
-  const markUsed = (url: string) => usedUrls.add(urlKey(url));
-  const isUsed = (url: string) => usedUrls.has(urlKey(url));
+  const usedFiles = new Set<string>();
+
+  const accept = async (
+    job: (typeof withCandidates)[number],
+    thumb: PageThumb,
+  ): Promise<boolean> => {
+    if (signal.aborted) return false;
+    if (thumb.fileKey && usedFiles.has(thumb.fileKey)) return false;
+    if (thumb.width != null && thumb.width < CARD_MIN_W) return false;
+    const ok = await validateImageUrl(thumb.url, {
+      minWidth: CARD_MIN_W,
+      knownWidth: thumb.width,
+      knownHeight: thumb.height,
+      signal,
+    });
+    if (!ok) return false;
+    if (thumb.fileKey) usedFiles.add(thumb.fileKey);
+    byActivity.set(job.key, {
+      url: ok.url,
+      title: thumb.title,
+      attribution: "Wikipedia",
+      query: `${job.city}::${job.activity}`,
+      fileKey: thumb.fileKey,
+      width: ok.width ?? thumb.width,
+      height: ok.height ?? thumb.height,
+      label: "place",
+    });
+    return true;
+  };
 
   for (const job of withCandidates) {
+    if (signal.aborted) break;
     let best: { score: number; thumb: PageThumb } | null = null;
     for (const cand of job.candidates) {
       const thumb =
         esPages.get(norm(cand)) || enPages.get(norm(cand)) || null;
       if (!thumb) continue;
-      if (isUsed(thumb.url)) continue;
+      if (thumb.fileKey && usedFiles.has(thumb.fileKey)) continue;
       const score = scoreCandidate(cand, thumb.title, job.activity, job.city);
       if (!best || score > best.score) best = { score, thumb };
     }
-    // Soft threshold: candidate hit already implies relevance
     if (!best || best.score < 3) continue;
-    markUsed(best.thumb.url);
-    byActivity.set(job.key, {
-      url: best.thumb.url,
-      title: best.thumb.title,
-      attribution: "Wikipedia",
-      query: `${job.city}::${job.activity}`,
-    });
+    await accept(job, best.thumb);
   }
 
-  // Commons / summary for misses — parallel batches
   const misses = withCandidates.filter((j) => !byActivity.has(j.key));
   async function fillMiss(job: (typeof withCandidates)[number]) {
-    const core = landmarkCore(job.activity) || job.activity;
-    // Try Wikipedia summary on top candidates first (1 call each, high precision)
+    if (signal.aborted) return;
     for (const cand of job.candidates.slice(0, 3)) {
       for (const lang of ["es", "en"] as const) {
-        const sum = await wikiSummaryThumb(cand, lang);
-        if (sum && !isUsed(sum.url) && !BAD_ASSET.test(sum.title)) {
-          markUsed(sum.url);
+        const sum = await wikiSummaryThumb(cand, lang, signal, CARD_MIN_W);
+        if (
+          sum &&
+          (!sum.fileKey || !usedFiles.has(sum.fileKey)) &&
+          !conflictsWithCity(sum.title, job.city)
+        ) {
+          if (sum.fileKey) usedFiles.add(sum.fileKey);
           byActivity.set(job.key, {
             ...sum,
             query: `${job.city}::${job.activity}`,
@@ -496,35 +572,17 @@ export async function fetchActivityImageMap(
         }
       }
     }
-    const isHotel = /hotel|resort|palace|ritz|seasons|mandarin|hyatt|hilton|marriott|apartment|hostal|hostel/i.test(
-      job.activity,
-    );
+    const core = landmarkCore(job.activity) || job.activity;
     const queries = [
       `${core} ${job.city}`,
       core.length > 3 ? core : "",
-      isHotel ? `${job.activity}` : "",
-      isHotel ? `${core} hotel ${job.city}` : "",
-      /cena|dinner|restaurante|comer|food|almuerzo|lunch|seafood|marisco/i.test(
-        job.activity,
-      )
-        ? `${job.city} seafood restaurant`
-        : "",
-      /cena|dinner|restaurante|comer|food|almuerzo|lunch/i.test(job.activity)
-        ? `${job.city} cuisine`
-        : "",
-      /parque|park|jard[ií]n|garden/i.test(job.activity)
-        ? `${job.city} park`
-        : "",
       /museo|museum/i.test(job.activity) ? `${job.city} museum` : "",
-      /playa|beach|snorkel|buceo|lagoon|atol/i.test(job.activity)
-        ? `${job.city} beach lagoon`
-        : "",
+      /parque|park|jard/i.test(job.activity) ? `${job.city} park` : "",
     ].filter((q) => q.length > 3);
-
     for (const q of queries) {
-      const img = await commonsPhoto(q, usedUrls, job.city);
+      if (signal.aborted) return;
+      const img = await commonsPhoto(q, usedFiles, job.city, signal);
       if (img) {
-        markUsed(img.url);
         byActivity.set(job.key, {
           ...img,
           query: `${job.city}::${job.activity}`,
@@ -532,83 +590,66 @@ export async function fetchActivityImageMap(
         return;
       }
     }
-    // Hotels / leftovers: Openverse often has usable modern photos
-    for (const q of queries.slice(0, 3)) {
-      const img = await openversePhoto(q, usedUrls);
-      if (img && !conflictsWithCity(img.title, job.city)) {
-        markUsed(img.url);
-        byActivity.set(job.key, {
-          ...img,
-          query: `${job.city}::${job.activity}`,
-        });
-        return;
+    if (isOpenverseEnabled()) {
+      for (const q of queries.slice(0, 2)) {
+        const img = await openversePhoto(q, usedFiles, signal);
+        if (img && !conflictsWithCity(img.title, job.city)) {
+          byActivity.set(job.key, {
+            ...img,
+            query: `${job.city}::${job.activity}`,
+          });
+          return;
+        }
       }
     }
   }
 
-  for (let i = 0; i < misses.length; i += 5) {
-    await Promise.all(misses.slice(i, i + 5).map((job) => fillMiss(job)));
+  for (let i = 0; i < misses.length; i += 4) {
+    if (signal.aborted) break;
+    await Promise.all(misses.slice(i, i + 4).map((j) => fillMiss(j)));
   }
 
-  // Large unique city pool → fill remaining empties (URLs still unused)
-  const poolQueries = cities.flatMap((c) => [
-    `${c} landmark`,
-    `${c} street`,
-    `${c} plaza`,
-    `${c} park`,
-    `${c} cathedral`,
-    `${c} museum`,
-    `${c} night`,
-    `${c} architecture`,
-    `${c} skyline`,
-    `${c} restaurant`,
-    `${c} hotel exterior`,
-    `${c} square`,
-  ]);
-  const cityPool: GuideImage[] = [];
-  const poolSeen = new Set<string>(usedUrls);
-  for (let i = 0; i < poolQueries.length; i += 4) {
-    const batch = await Promise.all(
-      poolQueries
-        .slice(i, i + 4)
-        .map((q) => commonsPhoto(q, poolSeen, q.split(/\s+/)[0] || "")),
-    );
-    for (const img of batch) {
-      if (!img || poolSeen.has(urlKey(img.url))) continue;
-      poolSeen.add(urlKey(img.url));
-      cityPool.push(img);
-      if (cityPool.length >= 40) break;
-    }
-    if (cityPool.length >= 40) break;
-  }
-
-  let poolIdx = 0;
-  for (const job of withCandidates) {
-    if (byActivity.has(job.key)) continue;
-    const img = cityPool[poolIdx++];
-    if (!img) break;
-    markUsed(img.url);
-    byActivity.set(job.key, {
-      ...img,
-      query: `${job.city}::${job.activity}`,
-    });
-  }
-
+  // City hero candidates (≥1280)
+  let heroCityImage: GuideImage | null = null;
   const cityFallbacks: GuideImage[] = [];
-  for (const sum of citySummaries) {
-    if (sum && !BAD_ASSET.test(sum.title) && !isUsed(sum.url)) {
-      markUsed(sum.url);
-      cityFallbacks.push(sum);
+  for (const city of cities) {
+    if (signal.aborted) break;
+    for (const lang of ["es", "en"] as const) {
+      const sum = await wikiSummaryThumb(city, lang, signal, HERO_MIN_W);
+      if (sum && (!sum.fileKey || !usedFiles.has(sum.fileKey))) {
+        if (sum.fileKey) usedFiles.add(sum.fileKey);
+        const img = { ...sum, query: `${city}::hero`, label: "place" as const };
+        if (!heroCityImage) heroCityImage = img;
+        cityFallbacks.push(img);
+        break;
+      }
+    }
+    if (!heroCityImage) {
+      const img = await commonsPhoto(
+        `${city} skyline`,
+        usedFiles,
+        city,
+        signal,
+        HERO_MIN_W,
+      );
+      if (img) {
+        heroCityImage = { ...img, query: `${city}::hero` };
+        cityFallbacks.push(heroCityImage);
+      }
     }
   }
-  for (const img of cityPool.slice(poolIdx)) {
-    if (cityFallbacks.length >= 12) break;
-    if (isUsed(img.url)) continue;
-    markUsed(img.url);
-    cityFallbacks.push({ ...img, query: img.query || "city-pool" });
-  }
 
-  return { byActivity, cityFallbacks };
+  clearTimeout(timer);
+  const resolved = byActivity.size;
+  const placeholders = Math.max(0, capped.length - resolved);
+  return {
+    byActivity,
+    cityFallbacks,
+    heroCityImage,
+    ms: Date.now() - t0,
+    resolved,
+    placeholders,
+  };
 }
 
 export function lookupActivityImage(

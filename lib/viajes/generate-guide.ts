@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "fs/promises";
+import path from "path";
 import {
   extractGuideTitle,
   extractHtmlDocument,
@@ -18,6 +20,7 @@ import { fetchDestinationImages, filterGuideImages } from "@/lib/viajes/wikimedi
 import { fetchActivityImageMap } from "@/lib/viajes/activity-images";
 import { fetchTripVideos, type GuideVideo } from "@/lib/viajes/youtube";
 import { buildBookingLinks } from "@/lib/viajes/booking-links";
+import { validateImageUrl } from "@/lib/viajes/validate-image";
 import {
   allDestinations,
   citiesFromPlan,
@@ -26,6 +29,13 @@ import {
   type TripPlanInput,
 } from "@/lib/viajes/types";
 import type { ActivityImageKey } from "@/lib/viajes/activity-images";
+
+export type GuideTimings = {
+  geminiMs: number;
+  tavilyMs: number;
+  imagesMs: number;
+  totalMs: number;
+};
 
 export type GeneratedGuide = {
   html: string;
@@ -37,6 +47,7 @@ export type GeneratedGuide = {
   consultedAt: string;
   fallback: boolean;
   trip: TripPlanInput;
+  timings: GuideTimings;
 };
 
 async function loadMediaForCities(
@@ -82,18 +93,44 @@ async function loadMediaForCities(
   return { images: filterGuideImages(batches.flat()), videos };
 }
 
+async function saveDevGuide(html: string, city: string) {
+  if (process.env.NODE_ENV === "production") return;
+  try {
+    const dir = path.join(process.cwd(), ".tmp", "guides");
+    await mkdir(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const slug = (city || "viaje")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 40);
+    await writeFile(path.join(dir, `${stamp}-${slug}.html`), html, "utf8");
+  } catch (err) {
+    console.warn("[viajes/generate] saveDevGuide", err);
+  }
+}
+
 /** Full guide pipeline shared by /plan and /edit. */
 export async function generateTravelGuide(
   input: TripPlanInput,
   opts?: { extraJsonHint?: string },
 ): Promise<GeneratedGuide> {
+  const tAll = Date.now();
+  let geminiMs = 0;
+  let tavilyMs = 0;
+  let imagesMs = 0;
+
   const consultedAt = new Date().toISOString();
   const userLabels = allDestinations(input);
 
   let snippets: SearchSnippet[] = [];
   try {
     if (process.env.TAVILY_API_KEY) {
+      const t0 = Date.now();
       snippets = await searchTravelContext(input);
+      tavilyMs += Date.now() - t0;
     }
   } catch (err) {
     if (err instanceof Error && err.message === "TAVILY_QUOTA") throw err;
@@ -111,9 +148,12 @@ export async function generateTravelGuide(
   let images: GuideImage[] = [];
   let videos: GuideVideo[] = [];
   let activityImages = new Map<ActivityImageKey, GuideImage>();
+  let heroCityImage: GuideImage | null = null;
+  let heroPosterUrl: string | null = null;
   let resolvedCities = userLabels;
 
   const tryJsonPass = async (strictExtra: string) => {
+    const t0 = Date.now();
     const rawJson = await generateGeminiText(
       JSON_SYSTEM_PROMPT,
       `${buildJsonUserPrompt({ input, snippets, consultedAt, booking })}\n${strictExtra}`,
@@ -124,6 +164,7 @@ export async function generateTravelGuide(
         maxModels: 5,
       },
     );
+    geminiMs += Date.now() - t0;
     return parseItineraryJson(rawJson);
   };
 
@@ -154,17 +195,49 @@ export async function generateTravelGuide(
 
       booking = buildBookingLinks(input, resolvedCities);
       try {
+        const tImg = Date.now();
         const [media, actMedia] = await Promise.all([
           loadMediaForCities(resolvedCities, input.interests),
           fetchActivityImageMap(plan),
         ]);
+        imagesMs += Date.now() - tImg;
+        // Prefer internal imagesMs from resolver when available
+        if (actMedia.ms) imagesMs = Math.max(imagesMs, actMedia.ms);
         activityImages = actMedia.byActivity;
+        heroCityImage = actMedia.heroCityImage;
         images = filterGuideImages([
           ...media.images,
           ...actMedia.cityFallbacks,
           ...[...actMedia.byActivity.values()],
         ]);
         videos = media.videos;
+
+        // Hero poster: only validated maxres of the chosen hero video
+        const placeBlob = resolvedCities.join(" ");
+        const heroVid =
+          videos.find((v) =>
+            placeBlob
+              .toLowerCase()
+              .split(/\s+/)
+              .some(
+                (t) =>
+                  t.length > 3 &&
+                  `${v.title} ${v.city}`.toLowerCase().includes(t),
+              ),
+          ) || videos[0];
+        if (heroVid?.id) {
+          const maxres = `https://i.ytimg.com/vi/${heroVid.id}/maxresdefault.jpg`;
+          const ok = await validateImageUrl(maxres, { minWidth: 640 });
+          heroPosterUrl = ok?.url || null;
+        }
+
+        console.info("[viajes/generate] timings", {
+          geminiMs,
+          tavilyMs,
+          imagesMs: actMedia.ms,
+          resolved: actMedia.resolved,
+          placeholders: actMedia.placeholders,
+        });
       } catch (mediaErr) {
         if (mediaErr instanceof Error && mediaErr.message === "TAVILY_QUOTA") {
           throw mediaErr;
@@ -178,6 +251,8 @@ export async function generateTravelGuide(
           images,
           videos,
           activityImages,
+          heroCityImage,
+          heroPosterUrl,
           consultedAt,
           destination: resolvedCities.join(" · ") || input.destination,
           origin: input.origin,
@@ -203,6 +278,7 @@ export async function generateTravelGuide(
         images = media.images;
         videos = media.videos;
       }
+      const t0 = Date.now();
       const rawHtml = await generateGeminiText(
         GUIDE_SYSTEM_PROMPT,
         buildPlanUserPrompt({
@@ -220,6 +296,7 @@ export async function generateTravelGuide(
           maxModels: 4,
         },
       );
+      geminiMs += Date.now() - t0;
       const candidate = sanitizeGuideHtml(extractHtmlDocument(rawHtml));
       if (
         isGuideComplete(candidate, {
@@ -238,6 +315,15 @@ export async function generateTravelGuide(
     throw new Error("GENERATION_FAILED");
   }
 
+  await saveDevGuide(html, resolvedCities[0] || input.destination);
+
+  const timings: GuideTimings = {
+    geminiMs,
+    tavilyMs,
+    imagesMs,
+    totalMs: Date.now() - tAll,
+  };
+
   return {
     html,
     title: extractGuideTitle(html, `${input.destination} · ${input.origin}`),
@@ -252,5 +338,6 @@ export async function generateTravelGuide(
       destination: resolvedCities[0] || input.destination,
       destinations: resolvedCities.slice(1),
     },
+    timings,
   };
 }
