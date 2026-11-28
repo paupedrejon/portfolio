@@ -73,5 +73,6 @@ export function safeHttpsUrl(
   return u.toString();
 }
 
+/** Constant only — never interpolate user/LLM strings into this. */
 export const GUIDE_CSP =
-  "default-src 'none'; img-src https: data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com; script-src 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; img-src https: data:; media-src https:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com; child-src https://www.youtube.com https://www.youtube-nocookie.com; script-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";

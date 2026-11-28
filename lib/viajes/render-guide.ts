@@ -520,7 +520,7 @@ export function renderGuideHtml(params: {
       <span class="ph-fallback" aria-hidden="true"><span class="ph-fallback__time">${esc(time || "")}</span><span class="ph-fallback__name">${esc(name)}</span></span>
       ${
         src
-          ? `<img src="${src}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer"${img?.width ? ` width="${img.width}"` : ""}${img?.height ? ` height="${img.height}"` : ""}/>`
+          ? `<img src="${src}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="strict-origin-when-cross-origin"${img?.width ? ` width="${img.width}"` : ""}${img?.height ? ` height="${img.height}"` : ""}/>`
           : ""
       }
       ${opts?.extra || ""}
@@ -848,7 +848,7 @@ export function renderGuideHtml(params: {
         .map(
           (v) => `<a class="vid" href="${safeHref(v.url)}" target="_blank" rel="noopener">
         <div class="vid-thumb">
-          <img src="${safeImg(v.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"/>
+          <img src="${safeImg(v.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="strict-origin-when-cross-origin"/>
           <div class="vid-play" aria-hidden="true"><span></span></div>
         </div>
         <div class="vid-body">
@@ -889,7 +889,7 @@ html[data-lux="4"] .btn.solid{background:var(--ink);border-color:var(--ink)}
   return `<!DOCTYPE html>
 <html lang="${esc(lang)}" ${styleAttr}>
 <head>
-<meta http-equiv="Content-Security-Policy" content="${escapeAttr(GUIDE_CSP)}"/>
+<meta http-equiv="Content-Security-Policy" content="${GUIDE_CSP}"/>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>${esc(plan.title)}</title>
@@ -1123,7 +1123,7 @@ footer{margin:48px 0 0;padding:24px 0 48px;font-size:13px;color:var(--mute)}
         const posterSrc = heroPosterUrl ? safeImg(heroPosterUrl) : "";
         const ytId = /^[\w-]{6,20}$/.test(heroVideo.id) ? heroVideo.id : "";
         const poster = posterSrc
-          ? `<img class="hero-poster" src="${posterSrc}" alt="${escapeAttr(destination)}" decoding="async" referrerpolicy="no-referrer"/>`
+          ? `<img class="hero-poster" src="${posterSrc}" alt="${escapeAttr(destination)}" decoding="async" referrerpolicy="strict-origin-when-cross-origin"/>`
           : "";
         if (!ytId) {
           return poster
@@ -1145,7 +1145,7 @@ footer{margin:48px 0 0;padding:24px 0 48px;font-size:13px;color:var(--mute)}
       }
       const still = hero?.url && (!hero.width || hero.width >= 1280) ? safeImg(hero.url) : "";
       if (still) {
-        return `<div class="hero-bg" role="img" aria-label="${esc(destination)}"><img class="hero-poster" src="${still}" alt="${escapeAttr(destination)}" decoding="async" referrerpolicy="no-referrer"/></div>`;
+        return `<div class="hero-bg" role="img" aria-label="${esc(destination)}"><img class="hero-poster" src="${still}" alt="${escapeAttr(destination)}" decoding="async" referrerpolicy="strict-origin-when-cross-origin"/></div>`;
       }
       return `<div class="hero-bg hero-bg--typo" aria-hidden="true"></div>`;
     })()

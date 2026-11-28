@@ -159,6 +159,10 @@ check("CSP meta is first in head", () => {
     /^<meta http-equiv="Content-Security-Policy"/i,
   );
 });
+check("CSP quotes are real ASCII quotes (not HTML entities)", () => {
+  assert.match(html, /content="default-src 'none';/);
+  assert.doesNotMatch(html, /Content-Security-Policy[^>]*&#39;/);
+});
 check("no raw onerror attribute in tags", () => {
   // Escaped text may still contain the substring; ban it only as a real attribute
   assert.doesNotMatch(html, /<[^>]*\bonerror\s*=/i);
@@ -218,13 +222,14 @@ check("GuidePreview sandbox policy", () => {
   assert.ok(m, "sandbox attribute present");
   const tokens = m![1].split(/\s+/);
   assert.ok(tokens.includes("allow-scripts"), "allow-scripts kept for YT embed");
-  if (tokens.includes("allow-same-origin")) {
-    console.log(
-      "    ⚠ sandbox aún tiene allow-same-origin (mitigado por CSP meta)",
-    );
-  } else {
-    console.log("    ✓ sandbox sin allow-same-origin");
-  }
+  // allow-same-origin required: without it the hero YouTube embed stays blank
+  assert.ok(
+    tokens.includes("allow-same-origin"),
+    "allow-same-origin required for hero video in srcDoc",
+  );
+  console.log(
+    "    ⚠ allow-same-origin + allow-scripts: mitigado con CSP meta + escape/allowlist",
+  );
 });
 
 if (failed) {
