@@ -1,3 +1,7 @@
+import { parsePlaceRef, type PlaceRef } from "./place-match";
+
+export type { PlaceRef } from "./place-match";
+
 export type ItineraryDay = {
   title: string;
   city?: string;
@@ -8,6 +12,8 @@ export type ItineraryDay = {
     tip?: string;
     time?: string;
     bookingLabel?: string;
+    /** Optional entity for image resolution (Fase 2). */
+    place?: PlaceRef | null;
   }[];
 };
 
@@ -54,6 +60,7 @@ export type ItineraryPlan = {
     nights?: string;
     /** Where to book this exact stay */
     platform?: "booking" | "airbnb";
+    place?: PlaceRef | null;
   }[];
   budget: { label: string; amount: string }[];
   /** Estimated total per person */
@@ -64,6 +71,23 @@ export type ItineraryPlan = {
   disclaimer?: string;
 };
 
+function normalizePlanPlaces(data: ItineraryPlan): ItineraryPlan {
+  return {
+    ...data,
+    stays: (data.stays || []).map((s) => ({
+      ...s,
+      place: parsePlaceRef((s as { place?: unknown }).place),
+    })),
+    days: (data.days || []).map((d) => ({
+      ...d,
+      activities: (d.activities || []).map((a) => ({
+        ...a,
+        place: parsePlaceRef((a as { place?: unknown }).place),
+      })),
+    })),
+  };
+}
+
 export function parseItineraryJson(raw: string): ItineraryPlan | null {
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const text = (fenced?.[1] || raw).trim();
@@ -73,7 +97,7 @@ export function parseItineraryJson(raw: string): ItineraryPlan | null {
   try {
     const data = JSON.parse(text.slice(start, end + 1)) as ItineraryPlan;
     if (!data?.title || !Array.isArray(data.days)) return null;
-    return data;
+    return normalizePlanPlaces(data);
   } catch {
     return null;
   }

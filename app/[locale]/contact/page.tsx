@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowRight, Github, Linkedin, Mail, Phone } from "lucide-react";
+import { ArrowRight, Github, Linkedin, Mail } from "lucide-react";
 import { CONTACT_EMAIL, GITHUB_URL, LINKEDIN_URL } from "@/lib/seo/config";
 import "../home.css";
 import "../proyectos/proyectos.css";
@@ -32,13 +32,12 @@ function lineStyle(i: number) {
   } as const;
 }
 
-const METHOD_KEYS = ["github", "linkedin", "email", "phone"] as const;
+const METHOD_KEYS = ["github", "linkedin", "email"] as const;
 
 const METHOD_HREFS: Record<(typeof METHOD_KEYS)[number], string> = {
   github: GITHUB_URL,
   linkedin: LINKEDIN_URL,
   email: `mailto:${CONTACT_EMAIL}`,
-  phone: "tel:+34689063590",
 };
 
 function MethodIcon({ id }: { id: (typeof METHOD_KEYS)[number] }) {
@@ -51,8 +50,6 @@ function MethodIcon({ id }: { id: (typeof METHOD_KEYS)[number] }) {
       return <Linkedin size={size} strokeWidth={stroke} />;
     case "email":
       return <Mail size={size} strokeWidth={stroke} />;
-    case "phone":
-      return <Phone size={size} strokeWidth={stroke} />;
   }
 }
 

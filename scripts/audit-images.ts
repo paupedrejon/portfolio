@@ -21,6 +21,9 @@ type FileReport = {
   totalSlots: number;
   withPhoto: number;
   placeholders: number;
+  fotoLugar: number;
+  pctFotoLugar: number;
+  pctPlaceholder: number;
   broken: number;
   duplicates: number;
   suspiciousCountry: number;
@@ -204,11 +207,17 @@ async function auditFile(path: string): Promise<FileReport> {
   }
 
   const totalSlots = Math.max(slots.slots, slots.withPhoto + slots.placeholders);
+  const fotoLugar = (html.match(/Foto del lugar/g) || []).length;
+  const pct = (n: number) =>
+    totalSlots ? Math.round((n / totalSlots) * 100) : 0;
   return {
     file: path,
     totalSlots,
     withPhoto: slots.withPhoto,
     placeholders: slots.placeholders,
+    fotoLugar,
+    pctFotoLugar: pct(fotoLugar),
+    pctPlaceholder: pct(slots.placeholders),
     broken,
     duplicates,
     suspiciousCountry,
@@ -220,22 +229,22 @@ function printTable(reports: FileReport[]) {
   const pad = (s: string | number, n: number) => String(s).padEnd(n).slice(0, n);
   console.log("");
   console.log(
-    pad("archivo", 42) +
+    pad("archivo", 18) +
       pad("slots", 7) +
-      pad("foto", 7) +
-      pad("ph", 6) +
+      pad("%lugar", 8) +
+      pad("%ph", 6) +
       pad("rotas", 7) +
       pad("dup", 6) +
       pad("país?", 7),
   );
-  console.log("-".repeat(82));
+  console.log("-".repeat(60));
   for (const r of reports) {
     const name = r.file.replace(/\\/g, "/").split("/").slice(-1)[0];
     console.log(
-      pad(name, 42) +
+      pad(name, 18) +
         pad(r.totalSlots, 7) +
-        pad(r.withPhoto, 7) +
-        pad(r.placeholders, 6) +
+        pad(`${r.pctFotoLugar}%`, 8) +
+        pad(`${r.pctPlaceholder}%`, 6) +
         pad(r.broken, 7) +
         pad(r.duplicates, 6) +
         pad(r.suspiciousCountry, 7),

@@ -1350,8 +1350,7 @@
     "methods": {
       "github": { "title": "GitHub", "subtitle": "@paupedrejon" },
       "linkedin": { "title": "LinkedIn", "subtitle": "Pau Pedrejon" },
-      "email": { "title": "Email", "subtitle": "paupedrejon@gmail.com" },
-      "phone": { "title": "Telefono", "subtitle": "+34 689 063 590" }
+      "email": { "title": "Email", "subtitle": "paupedrejon@gmail.com" }
     },
     "form": {
       "sectionTitle": "Scrivimi",

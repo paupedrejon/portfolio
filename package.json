@@ -13,6 +13,7 @@
     "lint": "eslint",
     "audit:images": "tsx scripts/audit-images.ts",
     "test:guide-security": "tsx scripts/test-guide-security.ts",
+    "test:place-images": "tsx scripts/test-place-images.ts",
     "postinstall": "echo \"npm install OK\""
   },
   "dependencies": {

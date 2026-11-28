@@ -1,5 +1,5 @@
 /**
- * Regenera guías de aceptación Fase 1 (París + Malé) y corre auditoría.
+ * Regenera guías de aceptación (NYC / París / Malé) y prepara auditoría.
  * Usage: npx tsx scripts/generate-acceptance-guides.ts
  */
 import { mkdir, writeFile, readdir } from "fs/promises";
@@ -15,6 +15,22 @@ async function main() {
   await mkdir(outDir, { recursive: true });
 
   const cases = [
+    {
+      slug: "nyc",
+      input: {
+        origin: "Madrid",
+        destination: "Nueva York",
+        destinations: [] as string[],
+        dateMode: "exact" as const,
+        startDate: "2027-09-10",
+        endDate: "2027-09-16",
+        luxury: 5,
+        travelers: 2,
+        interests: ["food", "culture", "nightlife"],
+        transport: "flexible" as const,
+        locale: "es",
+      },
+    },
     {
       slug: "paris",
       input: {
@@ -50,15 +66,6 @@ async function main() {
     },
   ];
 
-  const timingRows: {
-    slug: string;
-    geminiMs: number;
-    tavilyMs: number;
-    imagesMs: number;
-    totalMs: number;
-    cities: string[];
-  }[] = [];
-
   for (const c of cases) {
     console.log(`\n=== Generating ${c.slug} ===`);
     const guide = await generateTravelGuide(c.input);
@@ -79,25 +86,9 @@ async function main() {
       ),
       "utf8",
     );
-    timingRows.push({
-      slug: c.slug,
-      ...guide.timings,
-      cities: guide.cities,
-    });
-    console.log(
-      `saved ${file} · cities=${guide.cities.join(", ")} · timings`,
-      guide.timings,
-    );
+    console.log(`saved ${file}`, guide.timings, guide.cities);
   }
 
-  console.log("\n=== Timings ===");
-  for (const t of timingRows) {
-    console.log(
-      `${t.slug}: gemini=${t.geminiMs}ms tavily=${t.tavilyMs}ms images=${t.imagesMs}ms total=${t.totalMs}ms · ${t.cities.join(" · ")}`,
-    );
-  }
-
-  // List acceptance files for audit
   const files = (await readdir(outDir))
     .filter((f) => f.endsWith(".html"))
     .map((f) => path.join(outDir, f));

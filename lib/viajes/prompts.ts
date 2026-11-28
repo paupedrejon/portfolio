@@ -233,7 +233,13 @@ export const JSON_SYSTEM_PROMPT = `Travel planner. Return ONLY valid JSON (no ma
     "nightly": "125 €",
     "vibe": "neighborhood + why",
     "nights": "16 noches",
-    "platform": "booking"
+    "platform": "booking",
+    "place": {
+      "name": "The Plaza",
+      "kind": "hotel",
+      "wikiTitle": "The Plaza Hotel",
+      "cityEn": "New York City"
+    }
   }],
   "budget": [{"label": string, "amount": string}],
   "budgetPerPerson": string,
@@ -247,7 +253,13 @@ export const JSON_SYSTEM_PROMPT = `Travel planner. Return ONLY valid JSON (no ma
       "price": string,
       "tip": string,
       "bookingLabel": "Ver entrada"|"Reservar"|"Más info",
-      "time": "09:30"
+      "time": "09:30",
+      "place": {
+        "name": "Central Park"|null,
+        "kind": "landmark"|"museum"|"park"|"viewpoint"|"religious"|"neighborhood"|"market"|"restaurant"|"cafe"|"bar"|"hotel"|"shop"|"experience"|"transport"|"other",
+        "wikiTitle": "Central Park"|null,
+        "cityEn": "New York City"
+      }
     }]
   }],
   "disclaimer": string
@@ -266,6 +278,12 @@ RULES (agency-quality — works for ANY country/city on Earth):
 - Stay names must be real bookable properties; Booking/Airbnb will deep-link by that name.
 - Split days across the chosen cities in order.
 - budget MUST list legs + stays + food + activities; budgetPerPerson + budgetTotal required.
+- EVERY activity AND stay MUST include "place" (entity for photos). place.name = proper noun only (no verbs/articles), or null if not a concrete venue. place.wikiTitle = EXACT en.wikipedia title ONLY if sure it exists; else null. place.cityEn = English city name.
+  Examples:
+  · "Paseo privado en carruaje por Central Park" → {"name":"Central Park","kind":"park","wikiTitle":"Central Park","cityEn":"New York City"}
+  · "Almuerzo en Daniel" → {"name":"Daniel","kind":"restaurant","wikiTitle":"Daniel (restaurant)","cityEn":"New York City"}
+  · "Desayuno en una pastelería del Marais" → {"name":null,"kind":"cafe","wikiTitle":null,"cityEn":"Paris"}
+  · "Traslado al aeropuerto JFK" → {"name":"John F. Kennedy International Airport","kind":"transport","wikiTitle":null,"cityEn":"New York City"}
 Locale = user locale.`;
 
 export function buildJsonUserPrompt(params: {
